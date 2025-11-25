@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simulação de Sensores e Mapa de Calor</title>
+    <script src="https://cdn.jsdelivr.net/npm/heatmapjs@2.0.2/heatmap.min.js"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            background-color: #f0f2f5;
+            color: #1c1e21;
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        h1 {
+            color: #333;
+            text-align: center;
+        }
+        #main-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            width: 100%;
+        }
+        #visualization-container {
+            position: relative;
+            margin-bottom: 20px;
+            /* Proporção do campo: 105x68 */
+            width: 90vw;
+            max-width: 840px;
+            aspect-ratio: 105 / 68;
+            border: 2px solid #000;
+            background-color: #008000; /* Cor da grama */
+            overflow: hidden; /* Garante que o heatmap não vaze */
+        }
+        #heatmap-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            /* Ajuste o z-index para que o heatmap fique abaixo dos jogadores, mas acima do campo */
+            z-index: 1;
+        }
+        #players-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            /* Ajuste o z-index para que o canvas dos jogadores fique por cima */
+            z-index: 2;
+        }
+        #players-container {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 20px;
+            width: 100%;
+            max-width: 1200px;
+            margin-top: 20px;
+        }
+        .player-card {
+            background-color: #ffffff;
+            border-radius: 12px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+            padding: 20px;
+            width: 280px;
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        .player-header {
+            font-size: 1.5em; font-weight: bold; color: #0056b3;
+            margin-bottom: 15px; border-bottom: 2px solid #f0f2f5; padding-bottom: 10px;
+        }
+        .player-data p { font-size: 1.1em; margin: 10px 0; display: flex; justify-content: space-between; }
+        .player-data strong { color: #333; }
+        .state-badge { padding: 4px 8px; border-radius: 6px; font-size: 0.9em; color: #fff; }
+        .state-RESTING { background-color: #1e90ff; }
+        .state-JOGGING { background-color: #ff8c00; }
+        .state-SPRINTING { background-color: #dc3545; }
+    </style>
+</head>
+<body>
+
+    <h1>Simulador de Sensores e Mapa de Calor</h1>
+
+    <div id="main-container">
+        <div id="visualization-container">
+            <div id="heatmap-container"></div>
+            <canvas id="players-canvas"></canvas>
+        </div>
+
+        <div id="players-container">
+            <!-- Cards dos jogadores serão inseridos aqui -->
+        </div>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script>
+        const socket = io();
+
+        // --- Configuração do Canvas e Heatmap ---
+        const playersContainer = document.getElementById('players-container');
+        const playersCanvas = document.getElementById('players-canvas');
+        const canvasCtx = playersCanvas.getContext('2d');
+        const heatmapContainer = document.getElementById('heatmap-container');
+
+        // Configura a resolução do canvas para corresponder ao seu tamanho de exibição
+        function resizeCanvas() {
+            const visContainer = document.getElementById('visualization-container');
+            playersCanvas.width = visContainer.clientWidth;
+            playersCanvas.height = visContainer.clientHeight;
+            drawFootballField(); // Redesenha o campo ao redimensionar
+        }
+        window.addEventListener('resize', resizeCanvas);
+        
+
+        const heatmapInstance = h337.create({
+            container: heatmapContainer,
+            radius: 30,
+            maxOpacity: .6,
+            minOpacity: 0,
+            blur: .85
+        });
+
+        // --- Constantes do Campo ---
+        const FIELD_WIDTH_M = 105;
+        const FIELD_HEIGHT_M = 68;
+
+        let heatmapData = [];
+
+        // Função para desenhar as marcações do campo de futebol
+        function drawFootballField() {
+            const canvasWidth = playersCanvas.width;
+            const canvasHeight = playersCanvas.height;
+
+            // Limpa tudo antes de desenhar
+            canvasCtx.clearRect(0, 0, canvasWidth, canvasHeight);
+
+            canvasCtx.strokeStyle = 'rgba(255, 255, 255, 0.7)'; // Linhas brancas semi-transparentes
+            canvasCtx.lineWidth = 2;
+            
+            const scaleX = canvasWidth / FIELD_WIDTH_M;
+            const scaleY = canvasHeight / FIELD_HEIGHT_M;
+            
+            const drawRect = (x_m, y_m, width_m, height_m) => {
+                canvasCtx.strokeRect(x_m * scaleX, y_m * scaleY, width_m * scaleX, height_m * scaleY);
+            };
+            
+            const drawArc = (x_m, y_m, radius_m, startAngle_rad, endAngle_rad, counterClockwise = false) => {
+                canvasCtx.beginPath();
+                canvasCtx.arc(x_m * scaleX, y_m * scaleY, radius_m * scaleX, startAngle_rad, endAngle_rad, counterClockwise);
+                canvasCtx.stroke();
+            };
+
+            const drawCircle = (x_m, y_m, radius_px) => {
+                 canvasCtx.beginPath();
+                canvasCtx.arc(x_m * scaleX, y_m * scaleY, radius_px, 0, 2 * Math.PI);
+                canvasCtx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+                canvasCtx.fill();
+            }
+
+            // Campo externo
+            drawRect(0, 0, FIELD_WIDTH_M, FIELD_HEIGHT_M);
+
+            // Linha do meio
+            canvasCtx.beginPath();
+            canvasCtx.moveTo(FIELD_WIDTH_M / 2 * scaleX, 0);
+            canvasCtx.lineTo(FIELD_WIDTH_M / 2 * scaleX, FIELD_HEIGHT_M * scaleY);
+            canvasCtx.stroke();
+
+            // Círculo central
+            drawArc(FIELD_WIDTH_M / 2, FIELD_HEIGHT_M / 2, 9.15, 0, 2 * Math.PI);
+            drawCircle(FIELD_WIDTH_M / 2, FIELD_HEIGHT_M / 2, 2);
+
+            // Definições da área
+            const penaltyAreaWidth = 16.5;
+            const penaltyAreaHeight = 40.3;
+            const goalAreaWidth = 5.5;
+            const goalAreaHeight = 18.32;
+            const penaltySpotDist = 11;
+            const penaltyArcRadius = 9.15;
+
+            // Lado Esquerdo
+            drawRect(0, (FIELD_HEIGHT_M - penaltyAreaHeight) / 2, penaltyAreaWidth, penaltyAreaHeight);
+            drawRect(0, (FIELD_HEIGHT_M - goalAreaHeight) / 2, goalAreaWidth, goalAreaHeight);
+            drawCircle(penaltySpotDist, FIELD_HEIGHT_M / 2, 2);
+            const leftArcAngle = Math.acos((penaltyAreaWidth - penaltySpotDist) / penaltyArcRadius);
+            drawArc(penaltySpotDist, FIELD_HEIGHT_M / 2, penaltyArcRadius, -leftArcAngle, leftArcAngle);
+
+            // Lado Direito
+            drawRect(FIELD_WIDTH_M - penaltyAreaWidth, (FIELD_HEIGHT_M - penaltyAreaHeight) / 2, penaltyAreaWidth, penaltyAreaHeight);
+            drawRect(FIELD_WIDTH_M - goalAreaWidth, (FIELD_HEIGHT_M - goalAreaHeight) / 2, goalAreaWidth, goalAreaHeight);
+            drawCircle(FIELD_WIDTH_M - penaltySpotDist, FIELD_HEIGHT_M / 2, 2);
+            const rightArcAngle = Math.acos((penaltyAreaWidth - penaltySpotDist) / penaltyArcRadius);
+            drawArc(FIELD_WIDTH_M - penaltySpotDist, FIELD_HEIGHT_M / 2, Math.PI - rightArcAngle, Math.PI + rightArcAngle);
+        }
+        
+        resizeCanvas(); // Chama inicialmente para configurar o canvas e desenhar o campo
+
+        // --- Atualização de Dados ---
+        socket.on('player-data', (playersData) => {
+            updatePlayerCards(playersData);
+            updateFieldVisualization(playersData);
+        });
+
+        function updatePlayerCards(playersData) {
+            playersContainer.innerHTML = '';
+            playersData.forEach(player => {
+                const card = document.createElement('div');
+                card.className = 'player-card';
+                card.innerHTML = `
+                    <div class="player-header">${player.name}</div>
+                    <div class="player-data">
+                        <p><strong>Estado:</strong> <span class="state-badge state-${player.activity_state}">${player.activity_state}</span></p>
+                        <p><strong>BPM:</strong> <span>${player.heart_rate}</span></p>
+                        <p><strong>Velocidade:</strong> <span>${player.velocity} m/s</span></p>
+                    </div>
+                `;
+                playersContainer.appendChild(card);
+            });
+        }
+        
+        function updateFieldVisualization(playersData) {
+            const canvasWidth = playersCanvas.width;
+            const canvasHeight = playersCanvas.height;
+
+            // Limpa o canvas dos jogadores, mas não o campo
+            canvasCtx.clearRect(0, 0, canvasWidth, canvasHeight);
+            
+            // Redesenha o campo em cada atualização
+            drawFootballField();
+
+            const newHeatmapPoints = [];
+
+            playersData.forEach(player => {
+                const x = (player.x / FIELD_WIDTH_M) * canvasWidth;
+                const y = (player.y / FIELD_HEIGHT_M) * canvasHeight;
+
+                newHeatmapPoints.push({ x: Math.round(x), y: Math.round(y), value: 1 });
+
+                // Desenha o ponto do jogador
+                canvasCtx.beginPath();
+                canvasCtx.arc(x, y, 5, 0, 2 * Math.PI, false);
+                canvasCtx.fillStyle = 'yellow';
+                canvasCtx.fill();
+                canvasCtx.lineWidth = 2;
+                canvasCtx.strokeStyle = '#333';
+                canvasCtx.stroke();
+
+                // Desenha o nome do jogador
+                canvasCtx.font = 'bold 12px Arial';
+                canvasCtx.fillStyle = 'white';
+                canvasCtx.shadowColor = 'black';
+                canvasCtx.shadowBlur = 4;
+                canvasCtx.textAlign = 'center';
+                canvasCtx.fillText(player.name, x, y - 12);
+                canvasCtx.shadowBlur = 0; // Reseta a sombra
+            });
+
+            heatmapData = heatmapData.concat(newHeatmapPoints);
+            
+            heatmapInstance.setData({
+                max: 10,
+                data: heatmapData
+            });
+        }
+    </script>
+
+</body>
+</html>
